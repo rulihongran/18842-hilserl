@@ -1,0 +1,109 @@
+# CLAUDE.md — 18842-hilserl
+
+HIL-SERL (human-in-the-loop RL) on an SO-101 arm, on top of a frozen Diffusion policy, for the class task
+"pick up the vial and place it in the rack" (CMU 18-842; class guide z4ziad/autonomous_robotics).
+GitHub: rulihongran/18842-hilserl (the user pushes). Sibling project: `~/18842-gr00t` (GR00T LoRA).
+
+## Working rules (from the user, keep them)
+- **Answer in Chinese.** Short, concrete, with copy-paste commands.
+- **Only edit this repo** (`~/18842-hilserl`) and `~/18842-gr00t`. **Never modify** the `lerobot` conda env, any
+  site-packages, `~/.bashrc`, or `~/Sim-to-Real-SO-101-Workshop/docker/env`. LeRobot changes = runtime patches here.
+- **The user runs every command that moves the arm.** Give commands; never start the actor / leader tools yourself.
+- **Before any local test** (mock learner/actor, GPU benchmark) run
+  `pgrep -af "run_learner|run_actor|dry_run|leader_follow"` and do not test if something is running: a second learner
+  shares gRPC port 50051 (SO_REUSEPORT) and CPU/GPU load slowed a real episode once.
+- Commit only when asked; the user pushes. Git identity in this repo: `rulihongran`.
+- Ask before big design changes; the user rejected "takeover = failure" (RLIF) for DSRL and wants interventions to be
+  learned from, not just penalised.
+
+## Environment
+- conda env **`hilserl`** = clone of `lerobot` (LeRobot **0.6.1**) + grpcio. Python: `~/miniforge3/envs/hilserl/bin/python`.
+  LeRobot RL code: `~/miniforge3/envs/hilserl/lib/python3.12/site-packages/lerobot/rl/` (actor.py, learner.py, ...).
+- Hardware vars come from `source ~/Sim-to-Real-SO-101-Workshop/docker/env`: follower `/dev/ttyACM0` (`stC_robot`),
+  leader `/dev/ttyACM1` (`stC_teleop`). Camera indices there go stale after USB re-enumeration, so override after
+  sourcing:
+  ```
+  export CAMERA_GRIPPER=/dev/v4l/by-id/usb-Sonix_Technology_Co.__Ltd._USB2.0_CAM1_USB2.0_CAM1-video-index0
+  export CAMERA_EXTERNAL=/dev/v4l/by-id/usb-046d_C922_Pro_Stream_Webcam_AB8578EF-video-index0
+  ```
+- GPU RTX 5080, 20 CPU cores. Base policy: `~/vials/outputs/diffusion_vials_all_v1_t1/checkpoints/last/pretrained_model`
+  (DDIM 10 steps, horizon 64, n_action_steps 32, n_obs_steps 2, 2 cams 640x480, joints use_degrees=false: arm
+  -100..100, gripper 0..100). Dataset `autorobo/vials_all_v1` is in the HF cache.
+- Outputs: `~/vials/outputs/hilserl_residual_v1/{learner_N,actor_HHMMSS}`, `~/vials/outputs/hilserl_dsrl_v1/`,
+  leader thresholds `~/vials/outputs/hilserl_leader_test/thresholds.json`.
+
+## Files
+| file | what |
+|---|---|
+| `leader_follow_test.py` | stand-alone leader tool (`--mode calibrate|detect`); also hosts shared `Leader`, `PolicyRunner`, `make_hardware`, `cleanup`, `torque_off_verified` |
+| `leader_intervention.py` | `LeaderIntervention`: leader follows follower (P 20, torque limit 1000, integral gravity comp ki 1 max 10), takeover detection / space |
+| `keys.py` | pynput: s success, esc failure, r discard, space takeover, enter start, q quit |
+| `residual_env.py` | `ResidualSO101Env` gym env: 30 Hz ticks, 3 ticks per RL step (10 Hz), cmd = Diffusion + delta*a |
+| `dsrl_env.py` | `DSRLSO101Env`: SAC picks 24-dim noise -> fixed orthonormal projection -> DDIM x_T (64x6), 16 ticks per RL step |
+| `run_actor.py` / `run_learner.py` | LeRobot 0.6.1 actor / learner with in-memory patches (see below) |
+| `residual_init.py` | initial actor std (`--init_std`, default 0.1; `none` = LeRobot's ~1, used for DSRL) |
+| `dry_run.py`, `torque_off.py` | env without learner; emergency torque off (`python torque_off.py [port]`) |
+| `configs/` | `train_residual_sac.json`, `residual_env.json(+_mock)`, `train_dsrl_sac.json`, `dsrl_env.json(+_mock)` |
+
+### Runtime patches (do not break them)
+- actor: `make_robot_env` -> our env; `make_processors` (no LeRobot teleop, env resizes images with OpenCV);
+  `step_env_and_process_transition` stores the EXECUTED action + intervention flag; `push_transitions_to_transport_queue`
+  drops `r` episodes; `act_with_policy` hands Ctrl+C to the env; `make_policy` sets the initial std;
+  4 torch threads; `os._exit` after cleanup (gRPC threads hang otherwise).
+- learner: empty "offline" buffer = human-intervention buffer (optimize_memory False; saving marks time breaks as
+  episode ends, else LeRobot drops them); mixer online-only until >=64 intervention transitions; final checkpoint
+  on ONE Ctrl+C; 6 torch threads.
+
+## Commands
+Learner (terminal 1, first; new `--output_dir` every run or FileExistsError):
+```
+conda activate hilserl
+python ~/18842-hilserl/run_learner.py --config_path=$HOME/18842-hilserl/configs/train_residual_sac.json \
+  --output_dir=$HOME/vials/outputs/hilserl_residual_v1/learner_N
+```
+Actor (terminal 2, after "Starting learner thread"; source env + camera exports first):
+```
+python ~/18842-hilserl/run_actor.py --config_path=$HOME/18842-hilserl/configs/train_residual_sac.json \
+  --residual_config=$HOME/18842-hilserl/configs/residual_env.json \
+  --output_dir=$HOME/vials/outputs/hilserl_residual_v1/actor_$(date +%H%M%S)
+```
+DSRL: `train_dsrl_sac.json` + `--dsrl_config=.../configs/dsrl_env.json` instead of `--residual_config`, and
+`--init_std=none` on BOTH. Mock test: `*_mock.json` env configs, `--policy.online_step_before_learning=4`.
+Stop: actor first (`q` or ONE Ctrl+C, wait for `follower torque OFF (verified)`), then learner (ONE Ctrl+C, wait for
+`final checkpoint saved`). A second Ctrl+C force-exits LeRobot and the replay buffer save is lost.
+Leader calibration (thresholds for auto takeover):
+`python leader_follow_test.py --mode=calibrate --policy=<diffusion path> --duration=60`.
+
+## Current settings
+- Residual: delta [3,3,3,3,3,6]; SAC gaussian_actor, resnet10 frozen encoder, 128x128 images, batch 256, utd 2,
+  discount 0.97, temperature_init 1e-4, target_entropy -12, init std 0.1, learning after 100 transitions.
+- Intervention: `auto_takeover false`, `allow_handback false` = only space takes over, human keeps control until the
+  episode ends. Human steps are stored with action = clip((leader - base)/delta, -1, 1), is_intervention true.
+- DSRL: noise_dim 24, noise_bound 1.0, 16 ticks/step (~1.9 Hz), discount 0.99, target_entropy 0, temp 0.01,
+  learning after 300 transitions; takeover currently = episode failure (reward 0, human part not stored) — the user
+  does NOT want this; proposed alternative not built yet: invert human action chunks into noise w* by optimising
+  through DDIM, store as intervention transitions.
+
+## Lessons learned (facts measured here)
+- Torch default threads in both learner and actor -> oversubscription: Diffusion 60-170 ms/tick, learner 2-4 opt/s.
+  With 4/6 threads: Diffusion ~1.5 ms/tick (chunk generation ~60 ms every chunk), learner ~23 opt/s, actor 10 Hz.
+- Env ticks run on a fixed 30 Hz clock so the actor's ~35 ms outside `step()` is absorbed; per-episode
+  `episode N timing:` log shows where time goes.
+- rerun must start BEFORE cameras open (a viewer spawned later inherits camera fds and keeps /dev/videoN busy).
+  rerun gets half-size JPEGs; "Exceeded gRPC proxy server memory limit" is harmless.
+- Auto takeover thresholds calibrated without RL noise give false takeovers (wrist_roll threshold 4.7 is the
+  smallest); hence space-only takeover now.
+- learner_5 (residual): after ~1800 steps the residual mean saturated at |a|~0.95-0.99 on all joints (+-3 units
+  constant offset) -> worse + jitter. Causes: human labels clipped to +-1 (46% of data), only-success data (bad
+  episodes discarded with r instead of esc), high updates per sample. Episodes 3-5 were best = pure Diffusion.
+  Fix ideas offered, not done: L2 penalty on residual mean, takeover handling, DAgger fine-tune of the Diffusion.
+- DSRL noise test (vials dataset, error vs demo / jerk): iid 7.6/0.14; noise shared over time (paper's pi0 trick)
+  27-57 (broken); 24-dim projection bound 1.0 any value 6.5-7.0/0.13-0.19; bound 1.5 corners jerk 8-10.
+  Different noise changes the chunk by only ~1.6 units on average.
+- Leader is 5 V (weak); follower 12 V. Cleanup turns torque off with verification; a 2nd Ctrl+C during cleanup skips
+  the move home and turns torque off immediately (support the arm).
+
+## Status (2026-12-04)
+Residual pipeline runs on the real arm at ~9-10 Hz; it has not converged (see learner_5). DSRL implemented and
+tested with mock hardware + real Diffusion offline, not yet on the arm. Possible next steps: residual L2 penalty /
+better intervention labels, DSRL with noise inversion of human actions, DAgger on the Diffusion, `eval_residual.py`.
