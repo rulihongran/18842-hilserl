@@ -1,0 +1,33 @@
+{
+  "policy_path": "/home/robotlab/vials/outputs/diffusion_vials_all_v1_t1/checkpoints/last/pretrained_model",
+  "task": "Pick up the vial and place it in the rack",
+  "delta": [
+    3.0,
+    3.0,
+    3.0,
+    3.0,
+    3.0,
+    6.0
+  ],
+  "control_fps": 30,
+  "ticks_per_step": 3,
+  "episode_s": 45.0,
+  "home_seconds": 3.0,
+  "max_relative_target": 10.0,
+  "intervention_penalty": 0.0,
+  "intervention": {
+    "leader_p": 20,
+    "leader_torque_limit": 1000,
+    "k": 3,
+    "grace": 2.0,
+    "auto_handback": false,
+    "gravity_comp": true,
+    "comp_ki": 1.0,
+    "comp_ki_settle": 3.0,
+    "comp_max": 10.0,
+    "comp_freeze": 0.5
+  },
+  "obs_image_size": 128,
+  "display": false,
+  "mock": true
+}
