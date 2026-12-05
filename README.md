@@ -177,3 +177,4 @@ which made the follower shake. The initial std is only set on a fresh run, not o
 * SAC: discount 0.99, target entropy 0, temperature 0.01, learning starts after 300 transitions (~5 episodes).
 * Mock test: `--dsrl_config=configs/dsrl_env_mock.json`.
 # 18842-hilserl
+# 18842-hilserl
