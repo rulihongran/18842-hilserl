@@ -17,10 +17,11 @@ GitHub: rulihongran/18842-hilserl (the user pushes). Sibling project: `~/18842-g
   learned from, not just penalised.
 
 ## Environment
-- conda env **`hilserl`** = clone of `lerobot` (LeRobot **0.6.1**) + grpcio. Python: `~/miniforge3/envs/hilserl/bin/python`.
+- conda env **`hilserl`** = clone of `lerobot` (LeRobot **0.6.1**) + grpcio + placo (IK);
+  rebuilt 2026-12-05 on the new computer. Python: `~/miniforge3/envs/hilserl/bin/python`.
   LeRobot RL code: `~/miniforge3/envs/hilserl/lib/python3.12/site-packages/lerobot/rl/` (actor.py, learner.py, ...).
-- Hardware vars come from `source ~/Sim-to-Real-SO-101-Workshop/docker/env`: follower `/dev/ttyACM0` (`stC_robot`),
-  leader `/dev/ttyACM1` (`stC_teleop`). Camera indices there go stale after USB re-enumeration, so override after
+- Hardware vars come from `source ~/Sim-to-Real-SO-101-Workshop/docker/env`: follower (`stB_robot`), leader (`stB_teleop`),
+  ports by /dev/serial/by-id (new computer, 2026-12-05; old one was stC_*). Camera indices there go stale after USB re-enumeration, so override after
   sourcing:
   ```
   export CAMERA_GRIPPER=/dev/v4l/by-id/usb-Sonix_Technology_Co.__Ltd._USB2.0_CAM1_USB2.0_CAM1-video-index0
@@ -47,6 +48,9 @@ GitHub: rulihongran/18842-hilserl (the user pushes). Sibling project: `~/18842-g
 | `viz.py` | rerun viewer used by all envs + leader tool: images on a "step" timeline (LeRobot's log_rerun_data logs them static -> frozen camera views) |
 | `run_actor.py` / `run_learner.py` | LeRobot 0.6.1 actor / learner with in-memory patches (see below) |
 | `residual_init.py` | initial actor std (`--init_std`, default 0.1; `none` = LeRobot's ~1, used for DSRL) |
+| `gamepad.py` | PS5 DualSense via evdev; `Keys`-compatible take/peek/clear (O success, X failure, triangle quit, square start, R1 discard, L1 takeover) + `axes()` (left stick x/y, right stick pitch/roll, d-pad up/down z, d-pad RIGHT = gripper open / LEFT = close); `python gamepad.py` = live print |
+| `ee_kinematics.py` | `SO101Kinematics`: placo FK on `urdf/so101/so101_kinematics.urdf` (so101_new_calib, meshes stripped), 4-joint DLS IK for x,y,z,pitch; roll = wrist_roll joint (5-DoF arm: no yaw); norm<->rad from the follower calibration |
+| `gamepad_ee_teleop.py` | stand-alone gamepad end-effector teleop (`--mode=teleop|fk`); not yet in residual_env |
 | `dry_run.py`, `torque_off.py` | env without learner; emergency torque off (`python torque_off.py [port]`) |
 | `configs/` | `train_residual_sac.json`, `residual_env.json(+_mock)`, `train_dsrl_sac.json`, `dsrl_env.json(+_mock)` |
 
@@ -110,10 +114,15 @@ Leader calibration (thresholds for auto takeover):
 - DSRL noise test (vials dataset, error vs demo / jerk): iid 7.6/0.14; noise shared over time (paper's pi0 trick)
   27-57 (broken); 24-dim projection bound 1.0 any value 6.5-7.0/0.13-0.19; bound 1.5 corners jerk 8-10.
   Different noise changes the chunk by only ~1.6 units on average.
+- Gamepad (2026-12-05): Bluetooth was rfkill soft-blocked on station B (unblocked bluetooth only, Wi-Fi still
+  blocked); CLI pairing via piped bluetoothctl hangs (desktop agent owns pairing) -> pair from GUI Settings. USB port
+  3-9 gave `error -71` drop-outs; port 3-11 works. Wired DualSense = event21, readable via uaccess ACL.
 - Leader is 5 V (weak); follower 12 V. Cleanup turns torque off with verification; a 2nd Ctrl+C during cleanup skips
   the move home and turns torque off immediately (support the arm).
 
-## Status (2026-12-04)
+## Status (2026-12-05)
+Gamepad EE teleop written, tested offline only (IK round trip, fake robot loop); not yet on the arm, FK not yet
+checked against a ruler. Next: real-arm test, then gamepad as intervention device in residual_env.
 Residual pipeline runs on the real arm at ~9-10 Hz; it has not converged (see learner_5). DSRL implemented and
 tested with mock hardware + real Diffusion offline, not yet on the arm. Possible next steps: residual L2 penalty /
 better intervention labels, DSRL with noise inversion of human actions, DAgger on the Diffusion, `eval_residual.py`.

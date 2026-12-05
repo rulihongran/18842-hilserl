@@ -1,7 +1,7 @@
 # 18842-hilserl
 
 HIL-SERL as a **residual RL policy on top of the Diffusion policy** for the SO-101 vial-to-rack task
-(LeRobot 0.6.1, station C). The SO-101 **leader arm follows the follower** during rollouts, and a human
+(LeRobot 0.6.1, station B since 2026-12-05; was station C). The SO-101 **leader arm follows the follower** during rollouts, and a human
 takes over simply by grabbing the leader (detected automatically).
 
 Neither LeRobot 0.6.1 nor upstream `main` implements leader-arm intervention for HIL-SERL (`SOLeader` has no
@@ -17,6 +17,9 @@ package is modified.
 | `run_actor.py` / `run_learner.py` | step 2 | `lerobot.rl.actor` / `learner` with our env and small runtime patches |
 | `dry_run.py` | step 2 | Env on the arm with residual 0, no learner: test keys and interventions |
 | `torque_off.py` | tool | Torque off on one arm (verified) |
+| `gamepad.py` | step 4 | PS5 DualSense reader (evdev); same button interface as `keys.py` |
+| `ee_kinematics.py` | step 4 | SO-101 FK / IK (placo + `urdf/so101/so101_kinematics.urdf`) |
+| `gamepad_ee_teleop.py` | step 4 | Gamepad end-effector teleop of the follower (stand-alone) |
 
 ## Step 1: leader follows follower, automatic takeover
 
@@ -92,9 +95,10 @@ python ~/18842-hilserl/torque_off.py /dev/ttyACM1    # leader
 
 ## Step 2: residual SAC (HIL-SERL)
 
-Conda env **`hilserl`** = clone of `lerobot` + `grpcio` (actor ↔ learner). The `lerobot` env is unchanged.
+Conda env **`hilserl`** = clone of `lerobot` + `grpcio` (actor ↔ learner) + `placo` (IK, step 4). The `lerobot` env
+is unchanged.
 ```bash
-conda create -n hilserl --clone lerobot -y && conda activate hilserl && pip install 'lerobot[grpcio-dep]==0.6.1'
+conda create -n hilserl --clone lerobot -y && conda activate hilserl && pip install grpcio placo
 ```
 
 ### Design
@@ -176,5 +180,38 @@ which made the follower shake. The initial std is only set on a fresh run, not o
 * `--init_std=none` on BOTH scripts: start from LeRobot's std ~1 (noise spread like normal Diffusion sampling).
 * SAC: discount 0.99, target entropy 0, temperature 0.01, learning starts after 300 transitions (~5 episodes).
 * Mock test: `--dsrl_config=configs/dsrl_env_mock.json`.
-# 18842-hilserl
-# 18842-hilserl
+
+## Step 4: PS5 gamepad end-effector teleop
+Drive the follower's gripper tip in Cartesian space with a DualSense (USB or Bluetooth). Stand-alone for now; not yet
+an intervention device in `residual_env.py`.
+
+| Input | Action |
+| --- | --- |
+| left stick | x (up = forward) / y (left = left), <= `--lin_speed` m/s (default 0.10) |
+| d-pad up / down | z up / down, <= `--z_speed` (0.05) |
+| right stick up / down | pitch: tool tips down / up (`--invert_pitch` to swap) |
+| right stick left / right | roll (= wrist_roll joint) |
+| d-pad right / left | gripper open / close |
+| square / circle / cross / R1 | start episode / success / failure / discard |
+| triangle (or Ctrl+C) | stop: back to the start pose, torque OFF (verified) |
+
+The SO-101 arm has 5 joints, so only x, y, z, pitch, roll are controllable; yaw follows from x, y.
+IK: 4-joint damped least squares for x, y, z, pitch (placo FK on `so101_new_calib.urdf` with meshes stripped),
+~0.2 ms. Joint angles from the follower calibration (`norm/100 * (max-min)/2 * 360/4095` deg).
+Safety: z >= `--z_min` (1 cm), 10-40 cm from the base axis, an unreachable target or a joint jump keeps the last
+reachable pose, gamepad disconnect = hold still.
+
+```bash
+conda activate hilserl; source ~/Sim-to-Real-SO-101-Workshop/docker/env
+python ~/18842-hilserl/gamepad.py                                  # check sticks / buttons, no arm
+python ~/18842-hilserl/gamepad_ee_teleop.py --mode=fk              # torque OFF: move by hand, check x y z with a ruler
+python ~/18842-hilserl/gamepad_ee_teleop.py --lin_speed=0.05 --z_speed=0.03
+python ~/18842-hilserl/ee_kinematics.py                            # offline IK self-test
+```
+
+Connection notes
+* Bluetooth: if pairing fails with `NotReady` / power errors, check `rfkill list` (Bluetooth was soft-blocked).
+  Pair from Settings -> Bluetooth with the controller in pairing mode (hold Create + PS until it double-flashes).
+* USB: a bad port / cable gives `error -71` in `dmesg` and the controller drops out; use another port.
+* The gamepad must be readable (`/dev/input/eventN`); desktop sessions get an ACL, otherwise
+  `sudo usermod -aG input $USER`.
