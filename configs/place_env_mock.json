@@ -1,0 +1,42 @@
+{
+  "task": "Place the vial in the rack",
+  "reset_poses": "/home/robotlab/vials/outputs/hilserl_place/reset_pose.json",
+  "reset_noise": 3.0,
+  "reset_seconds": 3.0,
+  "bound_margin": 25.0,
+  "joint_low": null,
+  "joint_high": null,
+  "step_scale": [
+    3.0,
+    3.0,
+    3.0,
+    3.0,
+    3.0
+  ],
+  "max_lead": 8.0,
+  "gripper_closed": null,
+  "gripper_squeeze": -4.0,
+  "gripper_open": 35.0,
+  "gripper_penalty": -0.02,
+  "control_fps": 30,
+  "ticks_per_step": 3,
+  "episode_s": 20.0,
+  "max_relative_target": 10.0,
+  "intervention": {
+    "leader_p": 20,
+    "leader_torque_limit": 1000,
+    "k": 3,
+    "grace": 2.0,
+    "auto_handback": false,
+    "gravity_comp": true,
+    "comp_ki": 1.0,
+    "comp_ki_settle": 3.0,
+    "comp_max": 10.0,
+    "comp_freeze": 0.5,
+    "auto_takeover": false,
+    "allow_handback": false
+  },
+  "obs_image_size": 128,
+  "display": false,
+  "mock": true
+}

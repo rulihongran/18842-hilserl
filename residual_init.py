@@ -11,6 +11,7 @@ import math
 import torch
 
 INIT_STD: float | None = 0.1  # before tanh; mean |residual| ~ 0.08 -> +-0.24 units on the arm, +-0.5 on gripper
+STAY_BIAS = 0.05  # hybrid SAC: initial Q margin of the gripper STAY action
 # (None = keep LeRobot's init, std ~1: used for DSRL, where noise ~ N(0, 1) is the base policy itself)
 
 
@@ -32,8 +33,18 @@ def wrap_make_policy(make_policy):
     def wrapped(*args, **kwargs):
         policy = make_policy(*args, **kwargs)
         cfg = kwargs.get("cfg", args[0] if args else None)
-        if getattr(cfg, "pretrained_path", None) or INIT_STD is None:
-            return policy  # resumed / loaded weights, or LeRobot's own init requested: keep them
+        if getattr(cfg, "pretrained_path", None):
+            return policy  # resumed / loaded weights: keep them
+        dc = getattr(policy, "discrete_critic", None)
+        if dc is not None:
+            # hybrid SAC (place env): the discrete gripper action is argmax Q with no exploration, and a random
+            # init can pick OPEN from the first step (vial dropped every episode). Start with STAY (index 1)
+            # preferred by a small margin; the learner overrides it as soon as Q is learned.
+            with torch.no_grad():
+                dc.output_layer.bias[1] += STAY_BIAS
+            log.info("discrete gripper critic: STAY bias +%.2f", STAY_BIAS)
+        if INIT_STD is None:
+            return policy  # LeRobot's own std init requested
         std_layer = getattr(getattr(policy, "actor", None), "std_layer", None)
         if std_layer is None:
             log.warning("no actor.std_layer: initial std not changed")

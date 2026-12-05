@@ -61,6 +61,7 @@ def _pop_arg(name: str) -> str | None:
 
 
 RESIDUAL_CONFIG = _pop_arg("residual_config")
+PLACE_CONFIG = _pop_arg("place_config")  # given -> hybrid SAC placing env (no base policy, discrete gripper)
 DSRL_CONFIG = _pop_arg("dsrl_config")  # given -> DSRL env (SAC picks the Diffusion noise) instead of residual
 set_init_std_from_argv()
 ENV: ResidualSO101Env | None = None
@@ -88,7 +89,11 @@ class ResidualActionPassThrough(ProcessorStep):
 
 def make_robot_env(cfg):
     global ENV
-    if DSRL_CONFIG:
+    if PLACE_CONFIG:
+        from place_env import PlaceEnvConfig, PlaceSO101Env
+
+        ENV = PlaceSO101Env(PlaceEnvConfig.load(PLACE_CONFIG))
+    elif DSRL_CONFIG:
         from dsrl_env import DSRLEnvConfig, DSRLSO101Env
 
         ENV = DSRLSO101Env(DSRLEnvConfig.load(DSRL_CONFIG))
@@ -126,6 +131,8 @@ def step_env_and_process_transition(env, transition, action, env_processor, acti
     info = env.last_info
     comp = dict(new_t[TransitionKey.COMPLEMENTARY_DATA] or {})
     comp["teleop_action"] = torch.as_tensor(info["executed_action"], dtype=torch.float32)
+    if "discrete_penalty" in info:  # place env: gripper switch penalty for the discrete critic
+        comp["discrete_penalty"] = float(info["discrete_penalty"])
     new_t[TransitionKey.COMPLEMENTARY_DATA] = comp
     new_info = dict(new_t[TransitionKey.INFO] or {})
     new_info[TeleopEvents.IS_INTERVENTION] = bool(info["is_intervention"])

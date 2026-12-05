@@ -72,6 +72,8 @@ class ResidualEnvConfig:
 
 class ResidualSO101Env(gym.Env):
     metadata = {"render_modes": []}
+    VIZ_NAME = "hilserl_residual"
+    VIZ_PLOTS = ("joints", "gripper", "base", "residual", "noise", "sent", "intervention")
 
     def __init__(self, cfg: ResidualEnvConfig):
         super().__init__()
@@ -86,9 +88,9 @@ class ResidualSO101Env(gym.Env):
         self._viz = False
         if cfg.display and not cfg.mock:
             try:
-                from lerobot.utils.visualization_utils import init_rerun
+                from viz import Viz
 
-                init_rerun(session_name="hilserl_residual")
+                self.viz = Viz(self.VIZ_NAME, plots=self.VIZ_PLOTS)
                 self._viz = True
             except Exception as e:  # noqa: BLE001
                 log.warning("rerun display disabled: %s", e)
@@ -149,25 +151,13 @@ class ResidualSO101Env(gym.Env):
         return cv2.resize(img, (n, n), interpolation=cv2.INTER_AREA)
 
     def _display(self, obs, **curves):
-        """Best effort: a display problem must never stop the arm."""
+        """Live rerun view (viz.Viz): both cameras on a timeline + curves. Best effort, never stops the arm."""
         if not self._viz:
             return
-        try:
-            from lerobot.utils.visualization_utils import log_rerun_data
-
-            import cv2
-
-            # half size + JPEG: full-size raw frames filled rerun's 1 GiB buffer within about a minute
-            o = {k: cv2.resize(obs[k], (obs[k].shape[1] // 2, obs[k].shape[0] // 2), interpolation=cv2.INTER_AREA)
-                 for k in ("ego", "external_D455")}
-            o["state"] = self._state(obs)
-            o.update({k: v for k, v in curves.items() if k in ("intervention", "reward", "episode")})
-            act = {k: np.asarray(v, dtype=np.float32) for k, v in curves.items()
-                   if k not in ("intervention", "reward", "episode")}
-            log_rerun_data(observation=o, action=act or None, compress_images=True)
-        except Exception as e:  # noqa: BLE001
-            log.warning("rerun display error (display turned off): %s", e)
-            self._viz = False
+        st = self._state(obs)
+        self.viz.log({k: obs[k] for k in ("ego", "external_D455")}, joints=st[:5], gripper=st[5:],
+                     **{k: v for k, v in curves.items() if k not in ("reward", "episode")})
+        self._viz = self.viz.ok
 
     def _tick_wait(self):
         """Episode ticks run on a fixed 30 Hz clock: time the actor spends outside step() (SAC, LeRobot processors)
@@ -224,7 +214,7 @@ class ResidualSO101Env(gym.Env):
                 break
             t0 = time.perf_counter()
             wait_ticks += 1
-            if self._viz and wait_ticks % 6 == 0:
+            if self._viz and wait_ticks % 3 == 0:
                 self._display(self._obs_raw(), intervention=0.0)
             if self.keys.take("quit"):
                 self.quit_requested = True

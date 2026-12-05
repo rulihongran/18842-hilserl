@@ -54,6 +54,7 @@ class DSRLEnvConfig(ResidualEnvConfig):
 
 
 class DSRLSO101Env(ResidualSO101Env):
+    VIZ_NAME = "hilserl_dsrl"
     def __init__(self, cfg: DSRLEnvConfig):
         super().__init__(cfg)
         self._last_obs = None

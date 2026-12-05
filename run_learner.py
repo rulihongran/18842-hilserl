@@ -41,6 +41,16 @@ from residual_init import set_init_std_from_argv, wrap_make_policy  # noqa: E402
 
 set_init_std_from_argv()
 
+
+def _pop_arg(name: str) -> str | None:
+    for i, arg in enumerate(sys.argv):
+        if arg.startswith(f"--{name}="):
+            return str(os.path.expanduser(sys.argv.pop(i).split("=", 1)[1]))
+    return None
+
+
+DEMOS = _pop_arg("demos")  # place_demos.py output: preloaded into the human (intervention) buffer
+
 log = logging.getLogger("run_learner")
 
 _orig_init_offline = L.initialize_offline_replay_buffer
@@ -67,14 +77,19 @@ class InterventionBuffer(ReplayBuffer):
 def initialize_offline_replay_buffer(cfg, device, storage_device):
     if cfg.resume:
         return _orig_init_offline(cfg=cfg, device=device, storage_device=storage_device)
-    log.info("intervention buffer: empty, capacity %d", cfg.policy.offline_buffer_capacity)
-    return InterventionBuffer(
+    buf = InterventionBuffer(
         capacity=cfg.policy.offline_buffer_capacity,
         device=device,
         state_keys=list(cfg.policy.input_features.keys()),
         storage_device=storage_device,
         optimize_memory=False,
     )
+    if DEMOS:
+        from place_demos import load_into
+
+        load_into(buf, DEMOS)
+    log.info("intervention buffer: %d transitions, capacity %d", len(buf), cfg.policy.offline_buffer_capacity)
+    return buf
 
 
 class InterventionAwareMixer(OnlineOfflineMixer):

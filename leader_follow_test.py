@@ -308,6 +308,11 @@ def main():
                         "with the same options, otherwise expect false takeovers", calib, now_set)
         log.info("thresholds (units): %s", {m: round(thr[m], 1) for m in JOINTS})
 
+    viz = None
+    if a.display:  # rerun BEFORE the cameras open (a viewer spawned later keeps /dev/videoN busy)
+        from viz import Viz
+
+        viz = Viz("leader_follow", plots=("joints", "sent"))
     robot, teleop = make_hardware(a)
     robot.connect()  # NOTE: leaves follower torque ON
     try:
@@ -329,11 +334,6 @@ def main():
         leader.setup()
         follower_start = {m: v for m, v in robot.bus.sync_read("Present_Position").items()}
         runner = HoldRunner(follower_start) if a.policy.lower() == "none" else PolicyRunner(a.policy, robot, a.task)
-
-        if a.display:
-            from lerobot.utils.visualization_utils import init_rerun
-
-            init_rerun(session_name="leader_follow")
 
         # Bring the leader onto the follower pose (leader torque on, soft gains).
         log.info("moving leader to follower pose (do not hold the leader)...")
@@ -426,10 +426,9 @@ def main():
             rows.append([round(now, 3), state] + [round(err[m], 2) for m in JOINTS]
                         + [int(ld[m]) for m in JOINTS] + [round(lp[m], 2) for m in JOINTS]
                         + [round(sent[m], 2) for m in JOINTS] + [round(comp[m], 2) for m in ARM] + [event])
-            if a.display:
-                from lerobot.utils.visualization_utils import log_rerun_data
-
-                log_rerun_data(observation=obs, action={f"{m}.pos": sent[m] for m in JOINTS})
+            if viz is not None and "ego" in obs:
+                viz.log({k: obs[k] for k in ("ego", "external_D455") if k in obs},
+                        joints=[obs[f"{m}.pos"] for m in JOINTS], sent=[sent[m] for m in JOINTS])
 
             busy = time.perf_counter() - t_loop
             if busy < dt:

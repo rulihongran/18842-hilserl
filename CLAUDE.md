@@ -40,6 +40,11 @@ GitHub: rulihongran/18842-hilserl (the user pushes). Sibling project: `~/18842-g
 | `keys.py` | pynput: s success, esc failure, r discard, space takeover, enter start, q quit |
 | `residual_env.py` | `ResidualSO101Env` gym env: 30 Hz ticks, 3 ticks per RL step (10 Hz), cmd = Diffusion + delta*a |
 | `dsrl_env.py` | `DSRLSO101Env`: SAC picks 24-dim noise -> fixed orthonormal projection -> DDIM x_T (64x6), 16 ticks per RL step |
+| `calibrate_reset.py` | leader teleop, ENTER saves follower pose -> `~/vials/outputs/hilserl_place/reset_pose.json` |
+| `place_env.py` | `PlaceSO101Env`: hybrid SAC, placing only (vial in gripper -> rack), no base policy. 5 arm deltas (2 units/step at 10 Hz) + discrete gripper 0 close/1 stay/2 open; reset = random mix of 2 calibrated poses + +-3 noise; gripper switch penalty -0.02 (`discrete_penalty`) |
+| `collect_place_demos.py` | human demos for the place task (leader drives from the start, 10 Hz, env-identical obs) -> `~/vials/outputs/hilserl_place/demos/ep_NNN.npz`; gripper ABSOLUTE (cmd + measured), arm as start/end targets: discretisation thresholds and step_scale applied later when converting into the learner's human buffer (converter not written yet) |
+| `place_demos.py` | demos npz -> `demos/place_demos.pt` (arm = delta/step_scale from place_env.json, gripper OPEN when cmd > 15, CLOSE when < 12, hysteresis); `load_into()` used by `run_learner.py --demos=<pt>` to preload the human buffer |
+| `viz.py` | rerun viewer used by all envs + leader tool: images on a "step" timeline (LeRobot's log_rerun_data logs them static -> frozen camera views) |
 | `run_actor.py` / `run_learner.py` | LeRobot 0.6.1 actor / learner with in-memory patches (see below) |
 | `residual_init.py` | initial actor std (`--init_std`, default 0.1; `none` = LeRobot's ~1, used for DSRL) |
 | `dry_run.py`, `torque_off.py` | env without learner; emergency torque off (`python torque_off.py [port]`) |
@@ -67,6 +72,11 @@ python ~/18842-hilserl/run_actor.py --config_path=$HOME/18842-hilserl/configs/tr
   --residual_config=$HOME/18842-hilserl/configs/residual_env.json \
   --output_dir=$HOME/vials/outputs/hilserl_residual_v1/actor_$(date +%H%M%S)
 ```
+Place (hybrid SAC): `train_place_sac.json` (action shape 5, num_discrete_actions 3) + `--place_config=.../configs/place_env.json`,
+same `--init_std` on BOTH (e.g. 0.3); `residual_init.py` also gives the discrete critic a +0.05 STAY bias at init
+(argmax gripper has no exploration). Outputs `~/vials/outputs/hilserl_place_v1/`.
+Place step_scale is 3 (demos: scale 2 clipped 13% of shoulder_lift steps, 3 -> 2.4% overall). 10 demos (ep_001-010,
+405 transitions; ep_000 = old collector, gripper never opens, skipped) -> learner `--demos=$HOME/vials/outputs/hilserl_place/demos/place_demos.pt`.
 DSRL: `train_dsrl_sac.json` + `--dsrl_config=.../configs/dsrl_env.json` instead of `--residual_config`, and
 `--init_std=none` on BOTH. Mock test: `*_mock.json` env configs, `--policy.online_step_before_learning=4`.
 Stop: actor first (`q` or ONE Ctrl+C, wait for `follower torque OFF (verified)`), then learner (ONE Ctrl+C, wait for
