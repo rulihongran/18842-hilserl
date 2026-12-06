@@ -21,11 +21,17 @@ from residual_env import ResidualEnvConfig, ResidualSO101Env  # noqa: E402
 
 def main():
     p = argparse.ArgumentParser()
-    p.add_argument("--residual_config", default=str(Path(__file__).resolve().parent / "configs/residual_env.json"))
+    p.add_argument("--residual_config", default=str(Path(__file__).resolve().parent / "configs/residual_env.json"),
+                   help="configs/residual_grasp_env.json = with the grasp phase (Diffusion grasps, then a = 0)")
     p.add_argument("--episodes", type=int, default=3)
+    p.add_argument("--control", choices=("keyboard", "ps5"), default=None, help="overrides the config's control")
     a = p.parse_args()
-    logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s", datefmt="%H:%M:%S")
-    env = ResidualSO101Env(ResidualEnvConfig.load(str(Path(a.residual_config).expanduser())))
+    logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s", datefmt="%H:%M:%S",
+                        force=True)  # an import configures logging first; without force nothing is shown
+    cfg = ResidualEnvConfig.load(str(Path(a.residual_config).expanduser()))
+    if a.control:
+        cfg.control = a.control
+    env = ResidualSO101Env(cfg)
     summary = []
     try:
         for _ in range(a.episodes):

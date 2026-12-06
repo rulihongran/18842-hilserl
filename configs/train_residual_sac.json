@@ -182,7 +182,7 @@
     "policy_kwargs": {
       "use_tanh_squash": true,
       "std_min": 1e-05,
-      "std_max": 10.0,
+      "std_max": 0.3,
       "init_final": 0.01
     }
   },

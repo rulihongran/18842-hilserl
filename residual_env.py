@@ -11,6 +11,11 @@ Observation (raw, before LeRobot's VanillaObservationProcessorStep):
     environment_state  base action the next tick will use (6)     -> observation.environment_state
     pixels             {"ego", "external_D455"} HxWx3 uint8       -> observation.images.*  (cropped / resized later)
 
+Grasp phase (cfg.grasp_phase, see grasp_phase.py): after ENTER, inside reset(), the Diffusion ALONE grasps the vial
+(no transitions; L1/space = human helps). When the grasp is detected (gripper blocked by the vial + 3 cm lift) or
+the grasp button is pressed (g / R2), reset() returns and the RL episode (= placing) starts from there; the Diffusion
+history is kept. No grasp within the timeout, or r / esc during it -> back home, wait for ENTER again.
+
 Episode end (keys.py): s = success (reward 1), esc = failure, r = discard (info["discard"]), timeout = failure.
 All ends are `terminated` (no bootstrapping across episodes; see README).
 """
@@ -27,7 +32,9 @@ from pathlib import Path
 import gymnasium as gym
 import numpy as np
 
-from keys import Keys
+from gamepad_intervention import GamepadIntervention, GamepadTakeoverConfig
+from grasp_phase import GraspConfig, GraspDetector
+from keys import LABELS, make_input
 from leader_intervention import InterventionConfig, LeaderIntervention
 
 log = logging.getLogger("residual_env")
@@ -39,7 +46,7 @@ HIGH = np.array([100, 100, 100, 100, 100, 100], dtype=np.float32)
 
 @dataclass
 class ResidualEnvConfig:
-    policy_path: str = str(Path.home() / "vials/outputs/diffusion_vials_all_v1_t1/checkpoints/last/pretrained_model")
+    policy_path: str = str(Path.home() / "vials/outputs/diffusion_vials_all_v1_t5/checkpoints/last/pretrained_model")
     task: str = "Pick up the vial and place it in the rack"
     # residual scale per joint (units of the -100..100 joint scale; gripper 0..100)
     delta: list[float] = field(default_factory=lambda: [3.0, 3.0, 3.0, 3.0, 3.0, 6.0])
@@ -60,6 +67,24 @@ class ResidualEnvConfig:
     obs_image_size: int = 128  # images resized here with OpenCV (LeRobot's CPU resize is sometimes ~70 ms); 0 = off
     display: bool = True  # rerun window: both cameras + base / residual / sent / intervention curves
     mock: bool = False  # fake robot / leader / base policy, for testing actor <-> learner without hardware
+    control: str = "keyboard"  # episode buttons: keyboard | ps5 (DualSense); scripts override with --control=
+    grasp_phase: bool = False  # True: Diffusion alone grasps inside reset(); RL episode = placing only
+    # human takeover device: "leader" (leader arm, follows the follower), "gamepad" (PS5 end-effector control,
+    # gamepad_intervention.py; needs control "ps5"; leader NOT connected) or "none" (leader NOT connected, the
+    # takeover button only warns)
+    takeover: str = "leader"
+    gamepad: GamepadTakeoverConfig = field(default_factory=GamepadTakeoverConfig)
+    grasp: GraspConfig = field(default_factory=GraspConfig)
+
+    def __post_init__(self):
+        if isinstance(self.grasp, dict):
+            self.grasp = GraspConfig(**self.grasp)
+        if isinstance(self.gamepad, dict):
+            self.gamepad = GamepadTakeoverConfig(**self.gamepad)
+        if self.takeover not in ("leader", "gamepad", "none"):
+            raise ValueError(f"takeover must be leader | gamepad | none, got {self.takeover!r}")
+        if self.takeover == "gamepad" and self.control != "ps5" and not self.mock:
+            raise ValueError('takeover "gamepad" needs control "ps5" (use --control=ps5)')
 
     @classmethod
     def load(cls, path: str | None) -> "ResidualEnvConfig":
@@ -73,7 +98,7 @@ class ResidualEnvConfig:
 class ResidualSO101Env(gym.Env):
     metadata = {"render_modes": []}
     VIZ_NAME = "hilserl_residual"
-    VIZ_PLOTS = ("joints", "gripper", "base", "residual", "noise", "sent", "intervention")
+    VIZ_PLOTS = ("joints", "gripper", "base", "residual", "noise", "sent", "intervention", "phase")
 
     def __init__(self, cfg: ResidualEnvConfig):
         super().__init__()
@@ -82,7 +107,7 @@ class ResidualSO101Env(gym.Env):
         self.dt = 1.0 / cfg.control_fps
         self.action_space = gym.spaces.Box(-1.0, 1.0, shape=(6,), dtype=np.float32)
         self.observation_space = gym.spaces.Dict({})  # unused by LeRobot's actor
-        self.keys = Keys() if not cfg.mock else _MockKeys()
+        self.keys = make_input(cfg.control) if not cfg.mock else _MockKeys()
         # rerun BEFORE the cameras open: a viewer spawned later inherits the camera file handles and keeps
         # /dev/videoN busy after this program exits
         self._viz = False
@@ -95,6 +120,19 @@ class ResidualSO101Env(gym.Env):
             except Exception as e:  # noqa: BLE001
                 log.warning("rerun display disabled: %s", e)
         self.robot, self.teleop, self.leader, self.li, self.base = _make_parts(cfg)
+        self.grasp_det = None
+        kin = None
+        if (cfg.grasp_phase and cfg.grasp.lift_cm > 0) or (cfg.takeover == "gamepad" and not cfg.mock):
+            from ee_kinematics import SO101Kinematics
+
+            calib = getattr(self.robot, "calibration_fpath", None)  # None (mock) = ideal joint ranges
+            kin = SO101Kinematics(calib if calib is not None and Path(calib).is_file() else None)
+        if cfg.grasp_phase:
+            self.grasp_det = GraspDetector(cfg.grasp, cfg.control_fps, kin if cfg.grasp.lift_cm > 0 else None)
+        if cfg.takeover == "gamepad" and not cfg.mock:
+            self.li = GamepadIntervention(self.keys, kin, cfg.gamepad, cfg.control_fps,
+                                          allow_handback=cfg.intervention.allow_handback)
+            log.info("takeover = PS5 gamepad (L1), end-effector control: %s", asdict(cfg.gamepad))
         self.home = None
         self.pending_base: np.ndarray | None = None
         self.last_info: dict = {}
@@ -205,8 +243,9 @@ class ResidualSO101Env(gym.Env):
 
         # 2. wait for the scene reset (hold pose)
         self.keys.clear()
-        print(f"\n=== episode {self.episode + 1}: reset the vial / rack, then press ENTER "
-              f"(q = quit) ===", flush=True)
+        k = self.keys.label
+        print(f"\n=== episode {self.episode + 1}: reset the vial / rack, then press {k('enter')} "
+              f"({k('quit')} = quit) ===", flush=True)
         wait_ticks = 0
         while not self.keys.take("enter"):
             if self.should_stop():
@@ -224,9 +263,13 @@ class ResidualSO101Env(gym.Env):
             self._sleep_rest(t0)
         self.keys.clear()
 
-        # 3. fresh base-policy history, detection grace, first observation
+        # 3. fresh base-policy history, detection grace, (grasp phase), first observation
         self.base.reset()
         self.li.hand_back()
+        if self.grasp_det is not None and not self.should_stop():
+            r = self._run_grasp_phase()
+            if r in ("retry", "quit"):
+                return self.reset()  # quit: reset() exits; retry: home, ENTER again
         obs = self._obs_raw()
         self._begin_episode(obs)
         self.discard_episode = False
@@ -235,11 +278,69 @@ class ResidualSO101Env(gym.Env):
         self._last_step_end = None
         self._deadline = None
         self.episode += 1
-        hint = ("space=takeover" if self.cfg.intervention.auto_takeover or self.cfg.intervention.allow_handback
-                else "space=take over until the episode ends")
-        print(f"=== episode {self.episode} running: s=success  esc=failure  r=discard  {hint} ===",
-              flush=True)
+        hint = ("(takeover none)" if self.cfg.takeover == "none"
+                else f"{k('toggle')}=takeover" if self.cfg.intervention.auto_takeover
+                or self.cfg.intervention.allow_handback else f"{k('toggle')}=take over until the episode ends")
+        print(f"=== episode {self.episode} running: {k('success')}=success  {k('failure')}=failure  "
+              f"{k('discard')}=discard  {hint} ===", flush=True)
         return self._make_obs(obs, self.pending_base), {}
+
+    def _run_grasp_phase(self) -> str:
+        """Diffusion alone (30 Hz, nothing stored) until the grasp is detected or the grasp button is pressed.
+        Returns "ok" (start the RL episode), "retry" (timeout / r / esc), "quit" (q) or "stop" (Ctrl+C)."""
+        c, k = self.cfg.grasp, self.keys.label
+        self.keys.clear()
+        self.grasp_det.reset()
+        help_ = f"{k('toggle')} = take over to help, " if self.cfg.takeover != "none" else ""
+        print(f"=== episode {self.episode + 1}: GRASP phase (Diffusion only, not recorded): {k('grasp')} = grasp "
+              f"done now, {help_}{k('discard')} / {k('failure')} = retry, {k('quit')} = quit ===", flush=True)
+        t_start = time.perf_counter()
+        human, ticks, why = False, 0, ""
+        while True:
+            t0 = time.perf_counter()
+            if self.should_stop():
+                return "stop"
+            if self.keys.take("quit"):
+                self.quit_requested = True
+                return "quit"
+            if self.keys.take("discard") or self.keys.take("failure"):
+                log.info("grasp phase aborted by the user -> retry")
+                self.li.hand_back()
+                return "retry"
+            if t0 - t_start > c.timeout_s:
+                log.info("grasp phase: no grasp within %.0f s -> retry", c.timeout_s)
+                self.li.hand_back()
+                return "retry"
+            manual = self.keys.take("grasp")
+            info = self.li.pre_tick(manual_toggle=self.keys.take("toggle"))
+            obs = self._obs_raw()
+            if info["state"] == "HUMAN":
+                human = True
+                lp = info["leader_pos"]
+                target = np.array([lp[m] for m in JOINTS], dtype=np.float32)
+            else:
+                target = self._base(obs)
+            sent = self._send(target)
+            self.li.post_tick(dict(zip(JOINTS, sent.tolist())))
+            done = self.grasp_det.update(self._state(obs), sent)
+            ticks += 1
+            if self._viz and ticks % 3 == 0:
+                self._display(obs, sent=sent, intervention=float(info["state"] == "HUMAN"), phase=0.0)
+            if manual:
+                why = f"grasp button ({k('grasp')})"
+                break
+            if done and info["state"] != "HUMAN":
+                why = f"detected (lift {self.grasp_det.rise * 100:.1f} cm)"
+                break
+            self._sleep_rest(t0)
+        if human:
+            # the human drove the arm: leader back to holding, Diffusion history is stale
+            self.li.hand_back()
+            self.base.reset()
+            print("    grasp done by the human: hands off, the policy continues", flush=True)
+        log.info("grasp phase done after %.1f s: %s -> RL episode starts", time.perf_counter() - t_start, why)
+        self.keys.clear()
+        return "ok"
 
     def _begin_episode(self, obs):
         """First observation of an episode (subclasses may override)."""
@@ -310,7 +411,7 @@ class ResidualSO101Env(gym.Env):
         }
         self.last_info = info
         self._timed("rerun display", self._display, obs, base=base, residual=executed, sent=sent,
-                    intervention=float(human_ticks > 0), reward=reward)
+                    intervention=float(human_ticks > 0), reward=reward, phase=1.0)
         out = self._timed("obs resize", self._make_obs, obs, self.pending_base)
         self._tm["steps"] += 1
         self._tm["env step total"] += (time.perf_counter() - t_step) * 1e3
@@ -363,9 +464,13 @@ def _make_parts(cfg: ResidualEnvConfig):
     robot, teleop = make_hardware(a)
     robot.connect()  # follower torque ON from here
     try:
-        teleop.connect()
-        leader = Leader(teleop, cfg.intervention.leader_p, cfg.intervention.leader_torque_limit)
-        li = LeaderIntervention(leader, cfg.intervention, cfg.control_fps)
+        if cfg.takeover == "leader":
+            teleop.connect()
+            leader = Leader(teleop, cfg.intervention.leader_p, cfg.intervention.leader_torque_limit)
+            li = LeaderIntervention(leader, cfg.intervention, cfg.control_fps)
+        else:  # leader never connected: no torque, it never moves (teleop.is_connected stays False for cleanup)
+            leader, li = _NoLeader(), _NoLeaderIntervention()
+            log.warning("takeover %r: leader arm NOT connected", cfg.takeover)
         base = PolicyRunner(cfg.policy_path, robot, cfg.task)
     except BaseException:
         torque_off_verified(robot.bus, "follower")
@@ -375,6 +480,43 @@ def _make_parts(cfg: ResidualEnvConfig):
         raise
     log.info("residual env config: %s", asdict(cfg))
     return robot, teleop, leader, li, base
+
+
+class _NoLeader:
+    """Stand-in for leader_follow_test.Leader when the leader is not connected (cleanup() calls restore())."""
+
+    torque_on = False
+
+    def restore(self):
+        pass
+
+
+class _NoLeaderIntervention:
+    """Stand-in for LeaderIntervention with takeover "none": always POLICY, takeover button ignored."""
+
+    state = "POLICY"
+    n_takeover = 0
+
+    def __init__(self):
+        self._warned = False
+
+    def start(self, *a):
+        pass
+
+    def follow(self, *a):
+        pass
+
+    def post_tick(self, *a):
+        pass
+
+    def hand_back(self):
+        pass
+
+    def pre_tick(self, manual_toggle=False):
+        if manual_toggle and not self._warned:
+            log.warning("takeover button ignored: takeover is \"none\"")
+            self._warned = True
+        return {"state": "POLICY", "event": "", "takeover": False, "handback": False, "leader_pos": None, "err": {}}
 
 
 # ----------------------------------------------------------------------------- mock hardware (cfg.mock = true)
@@ -393,6 +535,9 @@ class _MockKeys:
         if name == "toggle":
             self.n += 1
             return False
+        if name == "grasp":  # grasp phase: switch at once, episode step count from here
+            self.n = 0
+            return True
         steps = self.n // 3  # 3 ticks per env step
         if name == "discard":
             return self.ep % 3 == 0 and steps >= 10
@@ -402,6 +547,9 @@ class _MockKeys:
 
     def peek(self, name):
         return name != "enter" and self.take(name)
+
+    def label(self, name):
+        return LABELS["keyboard"][name]
 
     def clear(self, *a):
         pass

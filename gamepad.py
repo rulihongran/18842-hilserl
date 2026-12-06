@@ -12,6 +12,7 @@ Mapping (end-effector teleop, see gamepad_ee_teleop.py):
     square    ([])       start next episode      (keyboard enter)
     R1                   discard episode         (keyboard r)
     L1                   takeover toggle         (keyboard space)
+    R2                   grasp phase: grasp done (keyboard g)
 
 `Gamepad` has the same take / peek / clear interface as keys.Keys, so the env can use either.
 If the controller disconnects, all axes read 0 (= hold still) and it reconnects by itself.
@@ -31,7 +32,7 @@ from evdev import ecodes as E
 log = logging.getLogger("gamepad")
 
 # linux input-event-codes (hid_playstation); numbers because older evdev lacks the BTN_EAST/NORTH/WEST names
-BTN_SOUTH, BTN_EAST, BTN_NORTH, BTN_WEST, BTN_TL, BTN_TR = 0x130, 0x131, 0x133, 0x134, 0x136, 0x137
+BTN_SOUTH, BTN_EAST, BTN_NORTH, BTN_WEST, BTN_TL, BTN_TR, BTN_TR2 = 0x130, 0x131, 0x133, 0x134, 0x136, 0x137, 0x139
 BUTTONS = {
     BTN_EAST: "success",  # circle
     BTN_SOUTH: "failure",  # cross
@@ -39,12 +40,13 @@ BUTTONS = {
     BTN_WEST: "enter",  # square
     BTN_TR: "discard",  # R1
     BTN_TL: "toggle",  # L1
+    BTN_TR2: "grasp",  # R2 (digital click of the trigger)
 }
 STICKS = {E.ABS_X: "lx", E.ABS_Y: "ly", E.ABS_RX: "rx", E.ABS_RY: "ry"}
 
 
 NAMES = {BTN_SOUTH: "cross", BTN_EAST: "circle", BTN_NORTH: "triangle", BTN_WEST: "square", BTN_TL: "L1",
-         BTN_TR: "R1"}
+         BTN_TR: "R1", BTN_TR2: "R2"}
 _denied: set[str] = set()
 
 
@@ -71,6 +73,13 @@ def find_dualsense() -> evdev.InputDevice | None:
 
 
 class Gamepad:
+    control = "ps5"
+
+    def label(self, name: str) -> str:
+        from keys import LABELS
+
+        return LABELS[self.control][name]
+
     def __init__(self, deadzone: float = 0.1, expo: float = 2.0):
         self.deadzone, self.expo = deadzone, expo
         self._lock = threading.Lock()

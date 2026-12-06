@@ -59,6 +59,7 @@ def parse_args():
     p.add_argument("--auto_takeover", action="store_true",
                    help="also hand the leader over when a push is detected (default: only space)")
     p.add_argument("--mock", action="store_true", help="fake hardware (test only)")
+    p.add_argument("--control", choices=("keyboard", "ps5"), default=None, help="overrides the config's control")
     return p.parse_args()
 
 
@@ -86,6 +87,8 @@ def main():
     a = parse_args()
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s", datefmt="%H:%M:%S", force=True)
     cfg = PlaceEnvConfig.load(a.place_config)
+    if a.control:
+        cfg.control = a.control
     cfg.episode_s = a.episode_s
     # the leader holds its pose (torque on, mirroring the follower) until you grab it: a push is detected
     # (thresholds.json) or you press space -> torque off while you are holding it, so it does not fall
@@ -141,8 +144,10 @@ def main():
 
             # 1. free teleop, NOT recording, until ENTER
             env.keys.clear()
-            print(f"\n=== episode {env.episode}: NOT recording. HOLD the leader and press SPACE (torque off), put the vial in, close the gripper with the leader. ENTER = START recording, "
-                  f"r = new reset pose, q = quit ===", flush=True)
+            k = env.keys.label
+            print(f"\n=== episode {env.episode}: NOT recording. HOLD the leader and press {k('toggle')} (torque off), "
+                  f"put the vial in, close the gripper with the leader. {k('enter')} = START recording, "
+                  f"{k('discard')} = new reset pose, {k('quit')} = quit ===", flush=True)
             begin, k = None, 0
             while begin is None:
                 ticks(sent.copy())
@@ -153,7 +158,8 @@ def main():
                     begin = "stop"
                 elif env.keys.take("enter"):
                     if env.li.state == "POLICY":
-                        print("    leader still holding: hold it and press SPACE first, then ENTER", flush=True)
+                        print(f"    leader still holding: hold it and press {k('toggle')} first, then {k('enter')}",
+                              flush=True)
                     else:
                         begin = "go"
                 elif env.keys.take("discard"):
@@ -173,8 +179,8 @@ def main():
             end = None
             env.ep_start = time.perf_counter()
             log.info("episode %d: RECORDING", env.episode)
-            print(f"=== episode {env.episode}: RECORDING. s = stop+save success, esc = stop+save failure, "
-                  f"r = stop+discard ===", flush=True)
+            print(f"=== episode {env.episode}: RECORDING. {k('success')} = stop+save success, "
+                  f"{k('failure')} = stop+save failure, {k('discard')} = stop+discard ===", flush=True)
             while end is None:
                 start = sent.copy()
                 lp = ticks(start)

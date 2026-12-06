@@ -13,6 +13,17 @@ Why the patches:
   * Saving the intervention buffer: LeRobot only writes an episode when it reaches a `done` transition, and
     intervention segments are cut out of the middle of episodes, so they were silently dropped from checkpoints.
     Each break in time (next_state of i != state of i+1) is marked as an episode boundary while saving.
+  * --residual_l2=<lambda> (default 0 = off): actor loss + lambda * mean(sum_j a_j^2), a = the SAMPLED action
+    tanh(mu + std * eps) that is really executed, so both the mean and the exploration noise are penalised. Keeps
+    the residual near 0 (= trust the Diffusion) unless the critic's gain is larger: per joint a* ~ dQ/da / (2
+    lambda). learner_5 without it saturated at |a| ~ 0.95-0.99; learner_8 with the penalty on tanh(mu) only kept
+    the mean small but let the pre-tanh std grow 0.02 -> 4-6 (random +-1 actions = shaking). Logged every 200
+    actor updates (penalty, Q, mean |tanh(mu)|, executed |a|, pre-tanh std). Also cap the std with
+    policy_kwargs.std_max in the train config. Only for the residual env (in place_env / DSRL a = 0 is not
+    "do nothing").
+  * TensorBoard (sac_tensorboard.py): losses, Q (pred / target / max / min / TD error / ensemble spread / Q of the
+    actor's actions), alpha, per-joint |tanh(mean)| / executed |a| / std, buffer sizes, and per-episode reward /
+    intervention / success rate, in <output_dir>/tensorboard. Off with --tensorboard=false.
   * Ctrl+C (once): LeRobot only saves every `save_freq` steps; here a final checkpoint is saved on shutdown
     (the training loop's state is captured each iteration via its `process_transitions` call).
 """
@@ -29,6 +40,13 @@ import os  # noqa: E402
 os.environ.setdefault("OMP_NUM_THREADS", "6")
 os.environ.setdefault("MKL_NUM_THREADS", "6")
 
+# LeRobot's replay buffer torch.compile()s the DrQ image augmentation; inductor needs a C compiler, which this
+# computer (rebuilt 2026-12-05) does not have -> InductorError at the first sample. Without one, run eager.
+import shutil  # noqa: E402
+
+if not any(shutil.which(c) for c in ("cc", "gcc", "clang")):
+    os.environ.setdefault("TORCH_COMPILE_DISABLE", "1")
+
 import torch  # noqa: E402
 
 torch.set_num_threads(int(os.environ["OMP_NUM_THREADS"]))
@@ -37,6 +55,7 @@ import lerobot.rl.learner as L
 from lerobot.rl.buffer import ReplayBuffer, concatenate_batch_transitions
 from lerobot.rl.data_sources.data_mixer import OnlineOfflineMixer
 
+import sac_tensorboard  # noqa: E402
 from residual_init import set_init_std_from_argv, wrap_make_policy  # noqa: E402
 
 set_init_std_from_argv()
@@ -50,6 +69,12 @@ def _pop_arg(name: str) -> str | None:
 
 
 DEMOS = _pop_arg("demos")  # place_demos.py output: preloaded into the human (intervention) buffer
+RESIDUAL_L2 = float(_pop_arg("residual_l2") or 0.0)
+# TensorBoard: <output_dir>/tensorboard unless --tensorboard=false; --tensorboard_every=N optimisation steps (10)
+_TB_ON = (_pop_arg("tensorboard") or "true").lower() not in ("false", "0", "no")
+TB_EVERY = int(_pop_arg("tensorboard_every") or 10)
+_OUT = next((os.path.expanduser(x.split("=", 1)[1]) for x in sys.argv if x.startswith("--output_dir=")), None)
+TB_DIR = os.path.join(_OUT, "tensorboard") if (_TB_ON and _OUT) else None
 
 log = logging.getLogger("run_learner")
 
@@ -146,6 +171,7 @@ def add_actor_information_and_train(*args, **kwargs):
     try:
         return _orig_train_loop(*args, **kwargs)
     finally:
+        sac_tensorboard.TB.close()
         st = LOOP_STATE
         step = st.get("optimization_step", 0)
         if set(SAVE_KEYS) - set(st):
@@ -158,6 +184,18 @@ def add_actor_information_and_train(*args, **kwargs):
             save_training_checkpoint(**{k: st[k] for k in SAVE_KEYS})
             log.warning("=== final checkpoint saved (step %d) ===", step)
 
+
+# ---- residual L2 penalty + TensorBoard (sac_tensorboard.py) -----------------------------------------------------
+def _buffer_sizes():
+    d = {}
+    if LOOP_STATE.get("replay_buffer") is not None:
+        d["online"] = len(LOOP_STATE["replay_buffer"])
+    if LOOP_STATE.get("offline_replay_buffer") is not None:
+        d["intervention"] = len(LOOP_STATE["offline_replay_buffer"])
+    return d
+
+
+sac_tensorboard.install(L, RESIDUAL_L2, TB_DIR, every=TB_EVERY, buffer_sizes=_buffer_sizes)
 
 L.initialize_offline_replay_buffer = initialize_offline_replay_buffer
 L.make_policy = wrap_make_policy(L.make_policy)
