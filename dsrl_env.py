@@ -173,8 +173,10 @@ class DSRLSO101Env(ResidualSO101Env):
 
     def _human_until_end(self):
         """Takeover: the follower follows the leader (not recorded) until s / esc / r / q."""
-        print("\n=== TAKEOVER: this episode counts as a failure for the policy. Drive with the leader; "
-              "press s / esc / r when done (r = also drop the policy part) ===", flush=True)
+        k = self.keys.label
+        print(f"\n=== TAKEOVER: this episode counts as a failure for the policy. Drive with the leader; "
+              f"press {k('success')} / {k('failure')} / {k('discard')} when done ({k('discard')} = also drop "
+              f"the policy part) ===", flush=True)
         self._deadline = None
         while not self.should_stop():
             if any(self.keys.peek(k) for k in ("success", "failure", "discard", "quit")):

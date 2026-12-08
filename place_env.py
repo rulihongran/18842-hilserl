@@ -30,7 +30,7 @@ from pathlib import Path
 import gymnasium as gym
 import numpy as np
 
-from keys import Keys
+from keys import make_input
 from leader_intervention import InterventionConfig, LeaderIntervention
 from residual_env import HIGH, JOINTS, LOW, ResidualSO101Env, _MockKeys
 
@@ -71,6 +71,7 @@ class PlaceEnvConfig:
     obs_image_size: int = 128
     display: bool = True
     mock: bool = False
+    control: str = "keyboard"  # episode buttons: keyboard | ps5 (DualSense); scripts override with --control=
 
     @classmethod
     def load(cls, path: str | None) -> "PlaceEnvConfig":
@@ -93,7 +94,7 @@ class PlaceSO101Env(ResidualSO101Env):
         self.observation_space = gym.spaces.Dict({})
         self._load_reset_poses()
         self.rng = np.random.default_rng()
-        self.keys = Keys() if not cfg.mock else _MockKeys()
+        self.keys = make_input(cfg.control) if not cfg.mock else _MockKeys()
         self._viz = False
         if cfg.display and not cfg.mock:
             try:
@@ -218,7 +219,8 @@ class PlaceSO101Env(ResidualSO101Env):
             os._exit(0)
         pose = self.move_to_reset_pose()
         ok = self._hold_until_enter(pose, f"\n=== episode {self.episode + 1}: put the vial in the gripper, then "
-                                          f"ENTER (gripper closes; q = quit) ===")
+                                          f"{self.keys.label('enter')} (gripper closes; "
+                                          f"{self.keys.label('quit')} = quit) ===")
         if not ok:
             if self.quit_requested:
                 return self.reset()
@@ -244,8 +246,9 @@ class PlaceSO101Env(ResidualSO101Env):
         self._deadline = None
         self.episode += 1
         if getattr(self, "announce_running", True):
-            print(f"=== episode {self.episode} running: s=success  esc=failure  r=discard  "
-                  f"space=take over until the episode ends ===", flush=True)
+            k = self.keys.label
+            print(f"=== episode {self.episode} running: {k('success')}=success  {k('failure')}=failure  "
+                  f"{k('discard')}=discard  {k('toggle')}=take over until the episode ends ===", flush=True)
         return self._make_obs(obs), {}
 
     def step(self, action):

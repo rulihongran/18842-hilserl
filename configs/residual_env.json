@@ -1,5 +1,5 @@
 {
-  "policy_path": "/home/robotlab/vials/outputs/diffusion_vials_all_v1_t1/checkpoints/last/pretrained_model",
+  "policy_path": "/home/robotlab/vials/outputs/diffusion_vials_all_v1_t5/checkpoints/last/pretrained_model",
   "task": "Pick up the vial and place it in the rack",
   "delta": [
     3.0,

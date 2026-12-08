@@ -46,6 +46,8 @@ def parse_args():
     p.add_argument("--teleop_id", default=env.get("TELEOP_ID", "stC_teleop"))
     p.add_argument("--fps", type=int, default=30)
     p.add_argument("--max_relative_target", type=float, default=10.0, help="follower per-step clamp")
+    p.add_argument("--control", choices=("keyboard", "ps5"), default="keyboard",
+                   help="ps5: SQUARE = save pose, R1 = undo, TRIANGLE = finish")
     p.add_argument("--out", default=str(Path.home() / "vials/outputs/hilserl_place/reset_pose.json"))
     return p.parse_args()
 
@@ -71,10 +73,30 @@ class ResetKeys:
         self.listener = keyboard.Listener(on_press=on_press)
         self.listener.start()
 
+    def stop(self):
+        self.listener.stop()
+
     def take(self, name):
         with self.lock:
             v, self.flags[name] = self.flags[name], False
         return v
+
+
+class GamepadResetKeys:
+    """Same flags as ResetKeys from the DualSense: SQUARE = save, R1 = undo, TRIANGLE = finish."""
+
+    MAP = {"save": "enter", "undo": "discard", "quit": "quit"}
+
+    def __init__(self):
+        from gamepad import Gamepad
+
+        self.gp = Gamepad()
+
+    def take(self, name):
+        return self.gp.take(self.MAP[name])
+
+    def stop(self):
+        self.gp.close()
 
 
 def save(path: Path, poses: list[dict], args):
@@ -120,14 +142,16 @@ def main():
 
     stop = {"flag": False}
     signal.signal(signal.SIGINT, lambda *_: stop.__setitem__("flag", True))
-    keys = ResetKeys()
+    keys = GamepadResetKeys() if a.control == "ps5" else ResetKeys()
     poses: list[dict] = []
     follower_start = None
     try:
         leader.disable()
         follower_start = dict(robot.bus.sync_read("Present_Position"))
         log.info("follower start pose: %s", {m: round(v, 1) for m, v in follower_start.items()})
-        print("\n=== move the LEADER: the follower follows. ENTER = save pose, u = undo, q/esc = finish ===\n")
+        print("\n=== move the LEADER: the follower follows. "
+              + ("SQUARE = save pose, R1 = undo, TRIANGLE = finish" if a.control == "ps5"
+                 else "ENTER = save pose, u = undo, q/esc = finish") + " ===\n")
         last_print = 0.0
         while not stop["flag"]:
             t0 = time.perf_counter()
@@ -160,7 +184,7 @@ def main():
         else:
             log.warning("no pose saved")
         cleanup(robot, teleop, leader, follower_start, a.fps)
-        keys.listener.stop()
+        keys.stop()
 
 
 if __name__ == "__main__":

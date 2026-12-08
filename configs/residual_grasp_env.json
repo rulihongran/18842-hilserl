@@ -1,0 +1,60 @@
+{
+  "policy_path": "/home/robotlab/vials/outputs/diffusion_vials_all_v1_t5/checkpoints/last/pretrained_model",
+  "task": "Pick up the vial and place it in the rack",
+  "delta": [
+    3.0,
+    3.0,
+    3.0,
+    3.0,
+    3.0,
+    6.0
+  ],
+  "control_fps": 30,
+  "ticks_per_step": 3,
+  "episode_s": 25.0,
+  "home_seconds": 3.0,
+  "max_relative_target": 10.0,
+  "intervention_penalty": 0.0,
+  "intervention": {
+    "leader_p": 20,
+    "leader_torque_limit": 1000,
+    "k": 3,
+    "grace": 2.0,
+    "auto_handback": false,
+    "gravity_comp": true,
+    "comp_ki": 1.0,
+    "comp_ki_settle": 3.0,
+    "comp_max": 10.0,
+    "comp_freeze": 0.5,
+    "auto_takeover": false,
+    "allow_handback": false
+  },
+  "obs_image_size": 128,
+  "display": true,
+  "mock": false,
+  "control": "ps5",
+  "grasp_phase": true,
+  "grasp": {
+    "cmd_max": 12.0,
+    "gap_min": 6.0,
+    "state_min": 7.0,
+    "vel_max": 0.5,
+    "hold_s": 0.3,
+    "lost_s": 0.3,
+    "lift_cm": 3.0,
+    "timeout_s": 25.0
+  },
+  "takeover": "gamepad",
+  "gamepad": {
+    "lin_speed": 0.05,
+    "z_speed": 0.04,
+    "pitch_speed": 0.8,
+    "roll_speed": 1.2,
+    "grip_speed": 60.0,
+    "invert_pitch": false,
+    "z_min": 0.01,
+    "r_min": 0.1,
+    "r_max": 0.4,
+    "max_joint_step": 0.15
+  }
+}

@@ -17,7 +17,7 @@ GitHub: rulihongran/18842-hilserl (the user pushes). Sibling project: `~/18842-g
   learned from, not just penalised.
 
 ## Environment
-- conda env **`hilserl`** = clone of `lerobot` (LeRobot **0.6.1**) + grpcio + placo (IK);
+- conda env **`hilserl`** = clone of `lerobot` (LeRobot **0.6.1**) + grpcio + placo (IK) + tensorboard (2026-12-05, user OK);
   rebuilt 2026-12-05 on the new computer. Python: `~/miniforge3/envs/hilserl/bin/python`.
   LeRobot RL code: `~/miniforge3/envs/hilserl/lib/python3.12/site-packages/lerobot/rl/` (actor.py, learner.py, ...).
 - Hardware vars come from `source ~/Sim-to-Real-SO-101-Workshop/docker/env`: follower (`stB_robot`), leader (`stB_teleop`),
@@ -25,9 +25,9 @@ GitHub: rulihongran/18842-hilserl (the user pushes). Sibling project: `~/18842-g
   sourcing:
   ```
   export CAMERA_GRIPPER=/dev/v4l/by-id/usb-Sonix_Technology_Co.__Ltd._USB2.0_CAM1_USB2.0_CAM1-video-index0
-  export CAMERA_EXTERNAL=/dev/v4l/by-id/usb-046d_C922_Pro_Stream_Webcam_AB8578EF-video-index0
+  export CAMERA_EXTERNAL=/dev/v4l/by-id/usb-046d_C922_Pro_Stream_Webcam_773578AF-video-index0
   ```
-- GPU RTX 5080, 20 CPU cores. Base policy: `~/vials/outputs/diffusion_vials_all_v1_t1/checkpoints/last/pretrained_model`
+- GPU RTX 5080, 20 CPU cores. Base policy: `~/vials/outputs/diffusion_vials_all_v1_t5/checkpoints/last/pretrained_model`
   (DDIM 10 steps, horizon 64, n_action_steps 32, n_obs_steps 2, 2 cams 640x480, joints use_degrees=false: arm
   -100..100, gripper 0..100). Dataset `autorobo/vials_all_v1` is in the HF cache.
 - Outputs: `~/vials/outputs/hilserl_residual_v1/{learner_N,actor_HHMMSS}`, `~/vials/outputs/hilserl_dsrl_v1/`,
@@ -38,7 +38,7 @@ GitHub: rulihongran/18842-hilserl (the user pushes). Sibling project: `~/18842-g
 |---|---|
 | `leader_follow_test.py` | stand-alone leader tool (`--mode calibrate|detect`); also hosts shared `Leader`, `PolicyRunner`, `make_hardware`, `cleanup`, `torque_off_verified` |
 | `leader_intervention.py` | `LeaderIntervention`: leader follows follower (P 20, torque limit 1000, integral gravity comp ki 1 max 10), takeover detection / space |
-| `keys.py` | pynput: s success, esc failure, r discard, space takeover, enter start, q quit |
+| `keys.py` | pynput: s success, esc failure, r discard, space takeover, enter start, q quit; `make_input(control)` = Keys or Gamepad; every env config has `control` (keyboard|ps5), scripts take `--control=ps5` (run_actor, dry_run, collect_place_demos, calibrate_reset) |
 | `residual_env.py` | `ResidualSO101Env` gym env: 30 Hz ticks, 3 ticks per RL step (10 Hz), cmd = Diffusion + delta*a |
 | `dsrl_env.py` | `DSRLSO101Env`: SAC picks 24-dim noise -> fixed orthonormal projection -> DDIM x_T (64x6), 16 ticks per RL step |
 | `calibrate_reset.py` | leader teleop, ENTER saves follower pose -> `~/vials/outputs/hilserl_place/reset_pose.json` |
@@ -50,15 +50,25 @@ GitHub: rulihongran/18842-hilserl (the user pushes). Sibling project: `~/18842-g
 | `residual_init.py` | initial actor std (`--init_std`, default 0.1; `none` = LeRobot's ~1, used for DSRL) |
 | `gamepad.py` | PS5 DualSense via evdev; `Keys`-compatible take/peek/clear (O success, X failure, triangle quit, square start, R1 discard, L1 takeover) + `axes()` (left stick x/y, right stick pitch/roll, d-pad up/down z, d-pad RIGHT = gripper open / LEFT = close); `python gamepad.py` = live print |
 | `ee_kinematics.py` | `SO101Kinematics`: placo FK on `urdf/so101/so101_kinematics.urdf` (so101_new_calib, meshes stripped), 4-joint DLS IK for x,y,z,pitch; roll = wrist_roll joint (5-DoF arm: no yaw); norm<->rad from the follower calibration |
+| `gamepad_intervention.py` | `GamepadIntervention`: PS5 takeover with the LeaderIntervention interface (EE velocity + IK); `python gamepad_intervention.py` = offline self-test |
 | `gamepad_ee_teleop.py` | stand-alone gamepad end-effector teleop (`--mode=teleop|fk`); not yet in residual_env |
+| `grasp_phase.py` | `GraspDetector`: grasp phase (Diffusion alone grasps inside `reset()`, RL episode = placing); held = cmd<12, state-cmd>6, state>7, still, 0.3 s; then +3 cm FK lift; g / R2 = manual switch |
+| `sac_tensorboard.py` | learner patches: residual L2 (actor loss) + TensorBoard `<output_dir>/tensorboard` (Q pred/target/max/min, TD error, alpha, per-joint std/\|a\|, buffers, per-episode reward/success/intervention); critic/actor loss = copies of LeRobot 0.6.1 + capture |
+| `infer_residual.py` | run a checkpoint without learner: deterministic tanh(mean) (`--stochastic`, `--checkpoint=none` = Diffusion baseline) -> `<out>/episodes.csv` + autonomous success summary |
+| `setup_hw.sh` | `source` it: docker/env + cameras by model (/dev/v4l/by-id) + checks; used by `dry_run_grasp.sh`; README "Daily quick start" = day-to-day commands |
 | `dry_run.py`, `torque_off.py` | env without learner; emergency torque off (`python torque_off.py [port]`) |
-| `configs/` | `train_residual_sac.json`, `residual_env.json(+_mock)`, `train_dsrl_sac.json`, `dsrl_env.json(+_mock)` |
+| `configs/` | `residual_grasp_env.json` (= residual + grasp phase, episode_s 25, control ps5), `train_residual_sac.json`, `residual_env.json(+_mock)`, `train_dsrl_sac.json`, `dsrl_env.json(+_mock)` |
 
 ### Runtime patches (do not break them)
 - actor: `make_robot_env` -> our env; `make_processors` (no LeRobot teleop, env resizes images with OpenCV);
   `step_env_and_process_transition` stores the EXECUTED action + intervention flag; `push_transitions_to_transport_queue`
   drops `r` episodes; `act_with_policy` hands Ctrl+C to the env; `make_policy` sets the initial std;
   4 torch threads; `os._exit` after cleanup (gRPC threads hang otherwise).
+- learner `--residual_l2=<lambda>` (default 0 = off): actor loss + lambda*mean(sum a^2), a = SAMPLED executed action
+  (penalising only tanh(mu) let the std explode, learner_8); logs `residual L2` every 200 actor updates (penalty, Q,
+  |tanh(mean)|, executed |a|, std). Residual env only. `train_residual_sac.json` std_max 0.3 (was 10).
+- learner: no C compiler on this computer -> torch.compile (DrQ augmentation) fails; run_learner sets
+  TORCH_COMPILE_DISABLE=1 when no cc/gcc/clang is found.
 - learner: empty "offline" buffer = human-intervention buffer (optimize_memory False; saving marks time breaks as
   episode ends, else LeRobot drops them); mixer online-only until >=64 intervention transitions; final checkpoint
   on ONE Ctrl+C; 6 torch threads.
@@ -91,12 +101,21 @@ Leader calibration (thresholds for auto takeover):
 ## Current settings
 - Residual: delta [3,3,3,3,3,6]; SAC gaussian_actor, resnet10 frozen encoder, 128x128 images, batch 256, utd 2,
   discount 0.97, temperature_init 1e-4, target_entropy -12, init std 0.1, learning after 100 transitions.
+- `takeover` in env configs: `leader` (default) | `gamepad` | `none`. `residual_grasp_env.json` uses `gamepad`
+  (user, 2026-12-05: the leader must not move): leader never connected; L1 = takeover, sticks = EE velocity via
+  IK (`gamepad_intervention.py`, 5 cm/s, starts at the last command = no jump). Works on the real arm (2026-12-05).
 - Intervention: `auto_takeover false`, `allow_handback false` = only space takes over, human keeps control until the
   episode ends. Human steps are stored with action = clip((leader - base)/delta, -1, 1), is_intervention true.
 - DSRL: noise_dim 24, noise_bound 1.0, 16 ticks/step (~1.9 Hz), discount 0.99, target_entropy 0, temp 0.01,
   learning after 300 transitions; takeover currently = episode failure (reward 0, human part not stored) — the user
   does NOT want this; proposed alternative not built yet: invert human action chunks into noise w* by optimising
   through DDIM, store as intervention transitions.
+
+- Grasp phase (2026-12-05, `grasp_phase: true`): thresholds from vials_all_v1 (621 demos): empty closed gripper
+  state p99 4.1, holding p1-p99 10.8-19.0; detector replay switches in 586/621 demos at p50 7.4 s (~40% of the
+  episode), still holding 1 s later 99.5%. Station B (t5 Diffusion, 2026-12-05): onset gripper 11.1 (cmd 1.3),
+  auto switch in 2/2 episodes after 7.4-7.6 s at lift 3.4-3.5 cm (empty-close value on B not yet measured).
+  Takeover during the grasp phase: human keeps control until g / R2, then hand_back + Diffusion reset.
 
 ## Lessons learned (facts measured here)
 - Torch default threads in both learner and actor -> oversubscription: Diffusion 60-170 ms/tick, learner 2-4 opt/s.
@@ -117,6 +136,11 @@ Leader calibration (thresholds for auto takeover):
 - Gamepad (2026-12-05): Bluetooth was rfkill soft-blocked on station B (unblocked bluetooth only, Wi-Fi still
   blocked); CLI pairing via piped bluetoothctl hangs (desktop agent owns pairing) -> pair from GUI Settings. USB port
   3-9 gave `error -71` drop-outs; port 3-11 works. Wired DualSense = event21, readable via uaccess ACL.
+- learner_8 (grasp phase + L2 on tanh(mu) only, 29 episodes, 2026-12-05): good until ~ep 20 (|da| 0.10-0.18), then
+  shaking: pre-tanh std 0.02 (step 2000) -> 4-6 (step 4000) on arm joints while |tanh(mu)| ~0.12; alpha frozen ~5e-5
+  (temperature_init 1e-4 -> tiny gradient). Fix: L2 on sampled action + std_max 0.3. Step-2000 ckpt = best state.
+- learner_10 (fixed L2 + std cap, 50 eps, 2026-12-05): std stayed 0.001-0.008; q/pi_max ~1.0 at steps 4000-6000,
+  1.65-1.73 from 8000 (overestimation, success dropped). Chosen checkpoint: learner_10/0006000.
 - Leader is 5 V (weak); follower 12 V. Cleanup turns torque off with verification; a 2nd Ctrl+C during cleanup skips
   the move home and turns torque off immediately (support the arm).
 

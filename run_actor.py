@@ -47,6 +47,7 @@ from lerobot.processor import (  # noqa: E402
 from lerobot.teleoperators.utils import TeleopEvents  # noqa: E402
 
 from residual_env import ResidualEnvConfig, ResidualSO101Env  # noqa: E402
+from keys import pop_control_arg  # noqa: E402
 from residual_init import set_init_std_from_argv, wrap_make_policy  # noqa: E402
 
 log = logging.getLogger("run_actor")
@@ -63,6 +64,7 @@ def _pop_arg(name: str) -> str | None:
 RESIDUAL_CONFIG = _pop_arg("residual_config")
 PLACE_CONFIG = _pop_arg("place_config")  # given -> hybrid SAC placing env (no base policy, discrete gripper)
 DSRL_CONFIG = _pop_arg("dsrl_config")  # given -> DSRL env (SAC picks the Diffusion noise) instead of residual
+CONTROL = pop_control_arg(sys.argv)  # --control=keyboard|ps5 overrides the env config's "control"
 set_init_std_from_argv()
 ENV: ResidualSO101Env | None = None
 
@@ -87,18 +89,24 @@ class ResidualActionPassThrough(ProcessorStep):
         return features
 
 
+def _with_control(env_cfg):
+    if CONTROL:
+        env_cfg.control = CONTROL
+    return env_cfg
+
+
 def make_robot_env(cfg):
     global ENV
     if PLACE_CONFIG:
         from place_env import PlaceEnvConfig, PlaceSO101Env
 
-        ENV = PlaceSO101Env(PlaceEnvConfig.load(PLACE_CONFIG))
+        ENV = PlaceSO101Env(_with_control(PlaceEnvConfig.load(PLACE_CONFIG)))
     elif DSRL_CONFIG:
         from dsrl_env import DSRLEnvConfig, DSRLSO101Env
 
-        ENV = DSRLSO101Env(DSRLEnvConfig.load(DSRL_CONFIG))
+        ENV = DSRLSO101Env(_with_control(DSRLEnvConfig.load(DSRL_CONFIG)))
     else:
-        ENV = ResidualSO101Env(ResidualEnvConfig.load(RESIDUAL_CONFIG))
+        ENV = ResidualSO101Env(_with_control(ResidualEnvConfig.load(RESIDUAL_CONFIG)))
     if SHUTDOWN is not None:
         ENV.should_stop = SHUTDOWN.is_set
     return ENV, None
